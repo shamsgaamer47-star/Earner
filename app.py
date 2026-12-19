@@ -942,6 +942,31 @@ def _raw_fields_multi(buf: bytes) -> dict:
     return out
 
 
+def _uid_key(value: Any) -> str:
+    """Canonical numeric UID key; avoids mismatches from whitespace/leading zeros."""
+    if value is None:
+        return ""
+    value = str(value).strip()
+    if not value or value == "0":
+        return ""
+    return str(int(value)) if value.isdigit() else value
+
+
+def _lookup_member_glory(member_map: dict, *uids: Any) -> Tuple[bool, int]:
+    """Return (matched, weekly_glory), preserving a legitimate zero value."""
+    if not isinstance(member_map, dict):
+        return False, 0
+    normalized = {_uid_key(k): v for k, v in member_map.items() if _uid_key(k)}
+    for uid in uids:
+        key = _uid_key(uid)
+        if key and key in normalized:
+            try:
+                return True, max(0, int(normalized[key] or 0))
+            except (TypeError, ValueError):
+                return True, 0
+    return False, 0
+
+
 def _extract_member_glory(raw_bytes: bytes) -> Dict[str, int]:
     res: Dict[str, int] = {}
     if not raw_bytes or len(raw_bytes) < 6:
@@ -957,7 +982,7 @@ def _extract_member_glory(raw_bytes: bytes) -> Dict[str, int]:
                 for m in pb.members:
                     muid = str(getattr(m.basicInfo, "uid", 0) or 0)
                     if muid and muid != "0":
-                        res[muid] = int(getattr(m, "weeklyActivity", 0) or getattr(m, "contribution", 0) or getattr(m, "totalActivity", 0) or 0)
+                        res[muid] = max(0, int(getattr(m, "weeklyActivity", 0) or 0))
                 if res:
                     return res
         except Exception:
@@ -979,13 +1004,10 @@ def _extract_member_glory(raw_bytes: bytes) -> Dict[str, int]:
                     muid = str(uid_vals[0])
                     if not muid or muid == "0":
                         continue
-                    wk = 0
-                    for gfn in (10, 13, 11):
-                        gvals = [v for t, v in mf.get(gfn, []) if t == "varint"]
-                        if gvals and int(gvals[0]) > 0:
-                            wk = int(gvals[0])
-                            break
-                    res[muid] = wk
+                    # MemberEntry field 10 is weeklyActivity. Fields 11/13 are
+                    # totalActivity/contribution and must not be mislabeled weekly.
+                    gvals = [v for t, v in mf.get(10, []) if t == "varint"]
+                    res[muid] = max(0, int(gvals[0])) if gvals else 0
             if res:
                 return res
         except Exception:
@@ -2489,11 +2511,16 @@ async def api_stats(request):
         mg_map = (clan_hist.get(cid_a, {}) or {}).get("member_glory", {})
         if not mg_map and cid_a in clan_summaries:
             mg_map = clan_summaries[cid_a].get("member_glory", {}) or {}
-        if mg_map:
-            b_glory = int(mg_map.get(uid_a) or mg_map.get(auid_a) or 0)
-        else:
-            b_glory = int(ac.get("clan_glory") or 0)
+        matched, b_glory = _lookup_member_glory(
+            mg_map, uid_a, auid_a, ac.get("account_id"),
+            bot_state.game_to_auth_id.get(uid_a),
+            bot_state.auth_to_game_id.get(auid_a),
+        )
+        if not mg_map:
+            b_glory = max(0, int(ac.get("clan_glory") or 0))
         ac["clan_glory"] = b_glory
+        ac["glory_member_matched"] = matched
+        ac["glory_data_status"] = "matched" if matched else ("sync_empty" if not mg_map else "uid_not_found")
         real_bots_glory += b_glory
         enriched_accs.append(ac)
 
@@ -2853,9 +2880,13 @@ async def api_teams(request):
             am = int(live.get("active_matches", 0) or 0)
             mp = int(live.get("matches_played", live.get("matches", 0)) or 0)
             gx = int(live.get("gained_exp", 0) or 0)
-            in_guild = (gid in member_glory_map) or (auid in member_glory_map)
-            mg = int(member_glory_map.get(gid) or member_glory_map.get(auid) or 0)
-            img = int(init_member_glory_map.get(gid) or init_member_glory_map.get(auid) or 0)
+            uid_aliases = (
+                gid, auid, a.get("account_id"), live.get("uid"),
+                bot_state.game_to_auth_id.get(gid),
+                bot_state.auth_to_game_id.get(auid),
+            )
+            in_guild, mg = _lookup_member_glory(member_glory_map, *uid_aliases)
+            _, img = _lookup_member_glory(init_member_glory_map, *uid_aliases)
             mg_gain = max(0, mg - img) if img > 0 else mg
             group_member_glory += mg
             group_member_gained += mg_gain
@@ -2878,6 +2909,7 @@ async def api_teams(request):
                 "clan_glory": mg,
                 "gained_glory": mg_gain,
                 "in_guild": in_guild,
+                "glory_data_status": "matched" if in_guild else ("sync_empty" if not member_glory_map else "uid_not_found"),
                 "last_match_time": live.get("last_match_time") or "Ready",
             })
 
@@ -3342,7 +3374,7 @@ def _extract_guild_main_info(raw_bytes: bytes, cid: str, default_region: str) ->
                 for m in getattr(resp_pb, "members", []) or []:
                     muid = str(getattr(m.basicInfo, "uid", 0) or 0)
                     if muid and muid != "0":
-                        m_map[muid] = int(getattr(m, "weeklyActivity", 0) or getattr(m, "contribution", 0) or getattr(m, "totalActivity", 0) or 0)
+                        m_map[muid] = max(0, int(getattr(m, "weeklyActivity", 0) or 0))
                 return info, m_map
         except Exception:
             pass
