@@ -1588,7 +1588,7 @@ function renderGuildCard(team, accs, logs, statsData){
         else if (st.includes("CONNECT") || st.includes("JOIN")) { cls = "warn"; lbl = "Connecting"; }
         else if (st.includes("OFFLINE")) { cls = "err"; lbl = "Offline"; }
         else if (st.includes("ERR")) { cls = "err"; lbl = "Error"; }
-        const gloryTxt = b.in_guild ? `${bg.toLocaleString()} G` : `0 G`;
+        const gloryTxt = b.in_guild ? `${bg.toLocaleString()} G` : (b.glory_data_status === "sync_empty" ? "Sync unavailable" : "UID not matched");
         const gloryCls = b.in_guild ? "bg" : "bg pending";
         return `<div class="gc-bot-tile" title="UID: ${escAttr(b.uid)} | Guild Glory: ${bg} | Matches Done: ${mp}">
             <div class="gc-bot-top"><span class="bn">${esc(b.nickname || b.uid)}</span><span class="dotpill ${cls}"><i></i>${esc(lbl)}</span></div>
